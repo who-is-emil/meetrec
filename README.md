@@ -15,7 +15,7 @@
 
 Открой программу "Терминал" (Cmd+Пробел, набрать "Терминал") и вставь одну команду:
 
-    git clone АДРЕС_РЕПОЗИТОРИЯ ~/Meetrec && ~/Meetrec/install.sh
+    git clone https://github.com/who-is-emil/meetrec.git ~/Meetrec && ~/Meetrec/install.sh
 
 Установка сама:
 
