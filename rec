@@ -1,0 +1,23 @@
+#!/bin/zsh
+# Обертка для ручного запуска.
+#   ./rec list                        кто сейчас работает со звуком
+#   ./rec start [--apps telemost,chrome]  начать запись (по умолчанию весь звук мака)
+#   ./rec stop                        остановить
+APP=~/Applications/Meetrec.app
+BIN="$APP/Contents/MacOS/meetrec"
+case "$1" in
+  start)
+    shift
+    mkdir -p ~/Meetings; : > ~/Meetings/.last-run.log
+    # Запуск через open, чтобы macOS спрашивала разрешения у Meetrec, а не у терминала
+    open -n -g --stdout ~/Meetings/.last-run.log --stderr ~/Meetings/.last-run.log "$APP" --args record "$@"
+    sleep 1; cat ~/Meetings/.last-run.log ;;
+  stop) "$BIN" stop; sleep 3; tail -n 8 ~/Meetings/.last-run.log ;;
+  list) "$BIN" list ;;
+  log) tail -n 20 ~/Meetings/.last-run.log ;;
+  calendar) shift; "$BIN" calendar "$@" ;;
+  migrate) "$BIN" migrate ;;
+  transcribe) shift; "$BIN" transcribe "$@" ;;
+  import) shift; "$BIN" import "$@" ;;
+  *) "$BIN" ;;
+esac
