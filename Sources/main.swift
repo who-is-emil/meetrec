@@ -408,6 +408,7 @@ final class Session {
     var titleSource = "по программе"
     var calendarInfo: [String: Any]?
     var links: [String] = []
+    var tokens: [String] = []   // номера встреч из вкладок на момент старта
     let mic = MicTrack()
     let sys = SystemTrack()
     private(set) var micOn = false
@@ -564,8 +565,7 @@ final class Settings {
             "apps": ["telemost", "chrome", "yabrowser", "firefox", "trueconf", "zoom"],
             "allAudio": false,
             "startDelay": 10.0,
-            "stopDelay": 60.0,
-            "maxNoMic": 1200.0,
+            "stopDelay": 30.0,
             "minDuration": 60.0,
             "autoTranscribe": true,
         ])
@@ -576,10 +576,8 @@ final class Settings {
     var allAudio: Bool { get { d.bool(forKey: "allAudio") } set { d.set(newValue, forKey: "allAudio") } }
     // сколько секунд микрофон должен быть занят, чтобы началась автозапись
     var startDelay: Double { get { d.double(forKey: "startDelay") } set { d.set(newValue, forKey: "startDelay") } }
-    // сколько секунд созвон должен молчать (ни микрофона, ни звука), чтобы автозапись остановилась
+    // сколько секунд микрофон должен быть свободен, чтобы автозапись остановилась
     var stopDelay: Double { get { d.double(forKey: "stopDelay") } set { d.set(newValue, forKey: "stopDelay") } }
-    // если микрофон свободен столько секунд, а звук идет (например, ролик в браузере), запись останавливается
-    var maxNoMic: Double { d.double(forKey: "maxNoMic") }
     // автозаписи короче этого удаляются
     var minDuration: Double { d.double(forKey: "minDuration") }
 
@@ -627,7 +625,6 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // Состояние наблюдения за созвоном
     private var micBusySince: Date?
     private var micFreeSince: Date?
-    private var outFreeSince: Date?
     private var suppressUntilMicFree = false   // "не записывать этот созвон"
     private var lastTrigger = ""
 
@@ -719,6 +716,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let found = browserMeetingTokens(trigger: trigger)
         s.links = found.links
+        s.tokens = found.tokens
         if let idx = calendar.index, let m = idx.bestMatch(at: s.started, tokens: found.tokens) {
             let iso = ISO8601DateFormatter()
             if !m.occ.event.summary.isEmpty { s.title = m.occ.event.summary }
@@ -755,7 +753,6 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let me = getpid()  // собственную запись за созвон не считаем
         let procs = audioProcesses().filter { $0.pid != me && matches($0.bundleID, watched) }
         let micUsers = procs.filter { $0.input }
-        let outUsers = procs.filter { $0.output }
 
         if micUsers.isEmpty {
             if let b = micBusySince { appLog("Микрофон свободен, был занят \(Int(now.timeIntervalSince(b))) с") }
@@ -763,11 +760,20 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if micFreeSince == nil { micFreeSince = now }
             if suppressUntilMicFree { suppressUntilMicFree = false; appLog("Микрофон освобожден, автозапись снова ждет созвон") }
         } else {
-            if micBusySince == nil { micBusySince = now; appLog("Микрофон занят: \(micUsers.map { $0.bundleID }.joined(separator: ", "))") }
+            if micBusySince == nil {
+                micBusySince = now
+                appLog("Микрофон занят: \(micUsers.map { $0.bundleID }.joined(separator: ", "))")
+                // Микрофон снова занят, пока идет запись: если во вкладке открылся другой созвон, это новая встреча.
+                // Текущую запись сохраняем до момента выхода, новая начнется обычным автостартом.
+                if let s = session, s.isAuto, let freeSince = micFreeSince, isOtherCall(s, trigger: micUsers[0].bundleID) {
+                    appLog("Во вкладке другой созвон, сохраняю текущую запись")
+                    let keep = max(0, s.recorded - now.timeIntervalSince(freeSince) + 3)
+                    stopSession(reason: "начался другой созвон", trimTo: s.isPaused ? nil : keep)
+                }
+            }
             micFreeSince = nil
             lastTrigger = micUsers[0].bundleID
         }
-        if outUsers.isEmpty { if outFreeSince == nil { outFreeSince = now } } else { outFreeSince = nil }
 
         // Автостарт
         if session == nil, !saving, settings.autoEnabled, !suppressUntilMicFree,
@@ -779,19 +785,24 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Автостоп
         if let s = session, s.isAuto {
+            // Конец созвона определяем только по микрофону: при выходе со встречи программа его отпускает,
+            // а звук браузер держит открытым и после выхода (вкладки, уведомления), по нему конец не поймать.
+            // Выключенный в созвоне микрофон не отпускается, запись из-за этого не прервется.
             let micFree = micFreeSince.map { now.timeIntervalSince($0) } ?? 0
-            let outFree = outFreeSince.map { now.timeIntervalSince($0) } ?? 0
-            if micFree >= settings.stopDelay && outFree >= settings.stopDelay {
-                // Минуту ожидания после выхода из созвона отрезаем, оставляем 3 с запаса
-                let keep = max(0, s.recorded - min(micFree, outFree) + 3)
+            if micFree >= settings.stopDelay {
+                // Ожидание после выхода из созвона отрезаем, оставляем 3 с запаса
+                let keep = max(0, s.recorded - micFree + 3)
                 stopSession(reason: "созвон закончился", trimTo: s.isPaused ? nil : keep)
-            } else if micFree >= settings.maxNoMic {
-                // Микрофон давно свободен, но звук идет: скорее всего, уже не созвон. Хвост обрезаем.
-                let keep = max(0, s.recorded - micFree + settings.stopDelay)
-                stopSession(reason: "микрофон свободен \(Int(micFree / 60)) мин", trimTo: s.isPaused ? nil : keep)
             }
         }
         updateIcon()
+    }
+
+    // Другой созвон: во вкладках браузера есть номер встречи, которого не было на старте записи.
+    // Старые вкладки, открытые еще до записи, на это не влияют. Для десктопных программ номеров нет, тогда false.
+    private func isOtherCall(_ s: Session, trigger: String) -> Bool {
+        let now = browserMeetingTokens(trigger: trigger).tokens
+        return now.contains { !s.tokens.contains($0) }
     }
 
     // MARK: действия
@@ -1057,7 +1068,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             settingsMenu.addItem(i)
         }
         settingsMenu.addItem(item("Останавливать через:", nil, enabled: false))
-        for sec in [30, 60, 180] {
+        for sec in [15, 30, 60] {
             let title = sec < 60 ? "\(sec) с" : "\(sec / 60) мин"
             let i = item("    " + title + " после конца созвона", #selector(setStopDelay(_:)), on: Int(settings.stopDelay) == sec)
             i.tag = sec
