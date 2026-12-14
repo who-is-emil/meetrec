@@ -14,6 +14,8 @@ enum Transcriber {
 
     // Подсказка с пунктуацией. Whisper продолжает в стиле предыдущего текста: если начало вышло
     // без точек и запятых, дальше вся дорожка идет сплошным потоком. Подсказка задает стиль с первой фразы.
+    // Но с ней Whisper реже ставит метки времени, фразы растягиваются на минуту и больше и перекрывают
+    // реплики собеседника. Поэтому подсказка только для повтора, когда без нее текст вышел без пунктуации.
     // Слов, которые могут прозвучать в созвоне (приветствий и т.п.), в ней нет, чтобы Whisper их не дописывал.
     static let prompt = "Это запись рабочего созвона. Текст разбит на предложения, с запятыми и точками."
 
@@ -39,9 +41,27 @@ enum Transcriber {
         defer { try? FileManager.default.removeItem(at: wav) }
         guard run(ff, ["-y", "-loglevel", "error", "-i", audio.path, "-ac", "1", "-ar", "16000", wav.path]).ok else { return nil }
 
+        guard var segs = whisper(cli, wav, prompt: nil, who: who, offset: offset) else { return nil }
+        if lacksPunctuation(segs), let again = whisper(cli, wav, prompt: prompt, who: who, offset: offset) {
+            appLog("Дорожка \(who) вышла без пунктуации, расшифрована повторно с подсказкой")
+            segs = again
+        }
+        return segs
+    }
+
+    // Текст без пунктуации: больше половины фраз кончаются буквой или цифрой. В обычной расшифровке таких единицы.
+    static func lacksPunctuation(_ segs: [Seg]) -> Bool {
+        guard segs.count >= 3 else { return false }
+        let bare = segs.filter { $0.text.last.map { $0.isLetter || $0.isNumber } ?? false }.count
+        return Double(bare) / Double(segs.count) > 0.5
+    }
+
+    // Один прогон whisper-cli по wav -> фразы с временем
+    static func whisper(_ cli: String, _ wav: URL, prompt: String?, who: String, offset: Double) -> [Seg]? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: cli)
-        p.arguments = ["-m", model.path, "--vad", "-vm", vadModel.path, "-l", "ru", "--prompt", prompt, "-np", "-f", wav.path]
+        p.arguments = ["-m", model.path, "--vad", "-vm", vadModel.path, "-l", "ru"]
+            + (prompt.map { ["--prompt", $0] } ?? []) + ["-np", "-f", wav.path]
         p.qualityOfService = .utility
         let out = Pipe()
         p.standardOutput = out
