@@ -363,8 +363,13 @@ final class CalendarIndex {
             }
         }
 
-        // 2. По времени: встреча идет сейчас или начнется в ближайшие 15 минут
-        let now = around.filter { $0.start.addingTimeInterval(-15 * 60) <= t && t <= $0.end }
+        // 2. По времени: встреча идет сейчас или начнется в ближайшие 15 минут.
+        // Если ссылка на созвон из вкладки известна, но ни с одной встречей не совпала, это другой созвон:
+        // встречи со своей ссылкой отбрасываем, иначе созвон "до встречи" получит ее название и участников.
+        let now = around.filter {
+            $0.start.addingTimeInterval(-15 * 60) <= t && t <= $0.end
+                && (tokens.isEmpty || !$0.event.hasConferenceLink)
+        }
         for src in Set(now.map { $0.event.source }).sorted() {
             let mine = now.filter { $0.event.source == src }
             // со ссылкой на созвон лучше всего, иначе хотя бы с участниками (личные блоки вроде "Обед" отсекаем)

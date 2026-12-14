@@ -12,6 +12,11 @@ enum Transcriber {
     static let vadModel = modelsDir.appendingPathComponent("ggml-silero-v6.2.0.bin")
     static let modelName = "Whisper large-v3-turbo"
 
+    // Подсказка с пунктуацией. Whisper продолжает в стиле предыдущего текста: если начало вышло
+    // без точек и запятых, дальше вся дорожка идет сплошным потоком. Подсказка задает стиль с первой фразы.
+    // Слов, которые могут прозвучать в созвоне (приветствий и т.п.), в ней нет, чтобы Whisper их не дописывал.
+    static let prompt = "Это запись рабочего созвона. Текст разбит на предложения, с запятыми и точками."
+
     static var available: Bool {
         whisperCLI != nil && ffmpegPath() != nil
             && FileManager.default.fileExists(atPath: model.path) && FileManager.default.fileExists(atPath: vadModel.path)
@@ -36,7 +41,7 @@ enum Transcriber {
 
         let p = Process()
         p.executableURL = URL(fileURLWithPath: cli)
-        p.arguments = ["-m", model.path, "--vad", "-vm", vadModel.path, "-l", "ru", "-np", "-f", wav.path]
+        p.arguments = ["-m", model.path, "--vad", "-vm", vadModel.path, "-l", "ru", "--prompt", prompt, "-np", "-f", wav.path]
         p.qualityOfService = .utility
         let out = Pipe()
         p.standardOutput = out

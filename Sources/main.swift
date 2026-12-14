@@ -731,6 +731,8 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ]
         } else if calendar.index == nil {
             s.titleSource = "по программе, календарь не подключен"
+        } else if !found.tokens.isEmpty {
+            s.titleSource = "по программе, созвона нет в календаре"
         }
         s.log("Название: \(s.title) (\(s.titleSource))")
         appLog("Название записи: \(s.title) (\(s.titleSource))")
